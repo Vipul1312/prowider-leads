@@ -1,36 +1,49 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+Prowider Mini Lead Distribution System :-
 
-## Getting Started
+A simplified lead-generation platform built with Next.js + MongoDB.
 
-First, run the development server:
+Setup
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+1. git clone <repo>
+2. cd prowider-leads && npm install
+3. Create .env.local:
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+4. npm run dev
+5. Visit `http://localhost:3000/api/seed` once to insert seed data.
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+Routes :-
+/request-service — customer enquiry form
+/dashboard — live provider dashboard
+/test-tools — testing panel (webhook + bulk leads)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Allocation Algorithm :-
+For every lead, exactly 3 providers are assigned:
 
-## Learn More
+1. Mandatory providers are claimed first (S1→P1, S2→P5, S3→P1+P4).
+2. Remaining slots are filled from a pool using round-robin :-
+Each service has a RoundRobinState doc with a pointer.
+We atomically $inc the pointer by the slots needed.
+The new lead picks providers starting at the old pointer value.
+3. Quota enforcement : each claim uses an atomic
+findOneAndUpdate with $expr: { $lt: ["$leadsReceived", "$monthlyQuota"] }.
+If the provider is full, MongoDB returns null and we skip to the next.
 
-To learn more about Next.js, take a look at the following resources:
+Concurrency Handling :-
+All quota increments are atomic at the DB level — no race conditions.
+The round-robin pointer is also incremented atomically, guaranteeing
+two simultaneous leads pick different starting positions.
+Duplicate phone+service is enforced via a unique index on Lead.
+Duplicate assignments are prevented via a unique compound index
+on (leadId, providerCode).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Webhook Idempotency :-
+The /api/webhook/reset-quota route accepts an eventId. We try to
+create() a WebhookLog document with that eventId. The eventId
+field has a unique index, so a duplicate call throws error code 11000,
+which we catch and return as { duplicate: true } without doing anything.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Real-Time Updates :-
+Server-Sent Events (/api/events). When a lead is created, the API emits
+an update event on an in-memory EventEmitter. All connected dashboards
+receive the event and re-fetch the dashboard data. A 10-second polling
+fallback also runs in case the SSE connection drops.
